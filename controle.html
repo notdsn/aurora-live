@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controle da Aurora</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; min-height: 100%; background: #060c1a; color: #cfeff8; font-family: "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 18px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 4px 0 14px; letter-spacing: 0.5px; }
+  h1 span { color: #4fd8f5; }
+  .grade { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  @media (min-width: 560px) { .grade { grid-template-columns: repeat(3, 1fr); } }
+  button {
+    font: inherit; font-size: 20px; color: #cfeff8; background: #0d1a30;
+    border: 2px solid #2a5a78; border-radius: 12px; padding: 22px 10px; cursor: pointer;
+  }
+  button:hover { border-color: #4fd8f5; }
+  button.ativo { background: #3fd3f2; color: #04101c; border-color: #9feeff; }
+  button small { display: block; font-size: 13px; opacity: 0.7; margin-top: 4px; }
+  .linha { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+  .linha button { flex: 1; font-size: 17px; padding: 16px 10px; min-width: 200px; }
+  .medidor { margin-top: 12px; height: 10px; border-radius: 5px; background: #0d1a30; overflow: hidden; border: 1px solid #2a5a78; }
+  .medidor div { height: 100%; width: 0; background: #3fd3f2; transition: width 60ms linear; }
+  p { color: #7fa8bc; font-size: 14px; line-height: 1.45; }
+  a { color: #4fd8f5; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Controle da <span>Aurora</span></h1>
+  <div class="grade" id="grade">
+    <button data-humor="normal">Normal<small>tecla 1</small></button>
+    <button data-humor="feliz">Feliz<small>tecla 2</small></button>
+    <button data-humor="bravo">Bravo<small>tecla 3</small></button>
+    <button data-humor="triste">Triste<small>tecla 4</small></button>
+    <button data-humor="rindo">Rindo<small>tecla 5</small></button>
+    <button data-humor="surpreso">Surpreso<small>tecla 6</small></button>
+    <button data-humor="envergonhado">Envergonhado<small>tecla 7</small></button>
+  </div>
+  <div class="linha">
+    <button id="btnMic">Ativar microfone</button>
+    <button id="btnFala">Fala de teste</button>
+  </div>
+  <div class="medidor"><div id="barra"></div></div>
+  <p>O humor escolhido aqui aparece na página da Aurora quando as duas estão abertas no mesmo navegador. No OBS, coloque a Aurora como fonte de navegador e este controle como painel de navegador personalizado.</p>
+  <p><a href="./" target="_blank">Abrir a página da Aurora</a></p>
+</main>
+<script>
+(function () {
+  var CHAVE = 'aurora-live-estado';
+  var canal = ('BroadcastChannel' in window) ? new BroadcastChannel('aurora-live') : null;
+  var estado = { humor: 'normal', falaTeste: false };
+  try {
+    var salvo = JSON.parse(localStorage.getItem(CHAVE) || 'null');
+    if (salvo && salvo.humor) { estado.humor = salvo.humor; estado.falaTeste = !!salvo.falaTeste; }
+  } catch (e) {}
+  var botoes = document.querySelectorAll('button[data-humor]');
+  var btnMic = document.getElementById('btnMic');
+  var btnFala = document.getElementById('btnFala');
+  var barra = document.getElementById('barra');
+  function pintar() {
+    botoes.forEach(function (b) { b.classList.toggle('ativo', b.dataset.humor === estado.humor); });
+    btnFala.classList.toggle('ativo', estado.falaTeste);
+  }
+  function salvar() {
+    try { localStorage.setItem(CHAVE, JSON.stringify({ humor: estado.humor, falaTeste: estado.falaTeste })); } catch (e) {}
+  }
+  function mandar(extra) {
+    var msg = { humor: estado.humor, falaTeste: estado.falaTeste };
+    if (extra) for (var k in extra) msg[k] = extra[k];
+    if (canal) canal.postMessage(msg);
+  }
+  function receber(d) {
+    if (!d) return;
+    if (d.humor) estado.humor = d.humor;
+    if (typeof d.falaTeste === 'boolean') estado.falaTeste = d.falaTeste;
+    pintar();
+  }
+  if (canal) canal.onmessage = function (ev) { receber(ev.data); };
+  window.addEventListener('storage', function (ev) {
+    if (ev.key !== CHAVE || !ev.newValue) return;
+    try { receber(JSON.parse(ev.newValue)); } catch (e) {}
+  });
+  botoes.forEach(function (b) {
+    b.addEventListener('click', function () { estado.humor = b.dataset.humor; salvar(); mandar(); pintar(); });
+  });
+  btnFala.addEventListener('click', function () { estado.falaTeste = !estado.falaTeste; salvar(); mandar(); pintar(); });
+  var teclas = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4, Digit6: 5, Digit7: 6 };
+  window.addEventListener('keydown', function (ev) {
+    if (ev.code in teclas) { estado.humor = botoes[teclas[ev.code]].dataset.humor; salvar(); mandar(); pintar(); }
+  });
+
+  var micAtivo = false, analisador = null, dados = null;
+  btnMic.addEventListener('click', async function () {
+    if (micAtivo) { micAtivo = false; btnMic.classList.remove('ativo'); btnMic.textContent = 'Ativar microfone'; barra.style.width = '0'; return; }
+    try {
+      var stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      var ac = new (window.AudioContext || window.webkitAudioContext)();
+      analisador = ac.createAnalyser();
+      analisador.fftSize = 1024;
+      ac.createMediaStreamSource(stream).connect(analisador);
+      dados = new Uint8Array(analisador.fftSize);
+      micAtivo = true;
+      btnMic.classList.add('ativo');
+      btnMic.textContent = 'Microfone ligado';
+      medir();
+    } catch (e) {
+      btnMic.textContent = 'Microfone bloqueado';
+    }
+  });
+  function medir() {
+    if (!micAtivo) return;
+    analisador.getByteTimeDomainData(dados);
+    var soma = 0;
+    for (var i = 0; i < dados.length; i++) { var v = (dados[i] - 128) / 128; soma += v * v; }
+    var rms = Math.sqrt(soma / dados.length);
+    var nivel = Math.min(1, Math.max(0, (rms - 0.02) * 7));
+    barra.style.width = Math.round(nivel * 100) + '%';
+    mandar({ nivel: nivel });
+    setTimeout(medir, 50);
+  }
+  pintar();
+})();
+</script>
+</body>
+</html>
