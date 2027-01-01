@@ -324,6 +324,34 @@ async function iniciar() {
     return centro + (canto - centro) * u * u;
   }
 
+  // interior da boca: dentes de cima tirados do sorriso (sorriso2), para ter a mesma cor e o mesmo brilho
+  const SOR = (() => {
+    const c = document.createElement('canvas'); c.width = W; c.height = W;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(IMG.sorriso2, 0, 0);
+    return g.getImageData(0, 0, W, W).data;
+  })();
+  const SOR_X0 = 436;
+  // linha da gengiva (embaixo do lábio de cima) no sorriso2, por coluna
+  const GENGIVA = [648,649,648,647,647,636,636,635,634,634,634,634,634,635,635,635,635,635,635,635,635,635,635,635,636,636,636,637,637,637,638,638,638,638,638,638,638,638,638,638,638,638,639,639,639,639,639,640,640,640,640,640,640,640,640,640,640,640,640,640,640,641,641,641,641,641,641,641,642,642,642,642,642,642,643,643,643,643,643,643,643,643,643,643,640,640,640,640,641,641,641,641,641,641,641,641,641,641,641,641,641,641,641,641,641,641,641,640,640,640,640,640,640,639,639,639,639,639,638,638,638,638,638,638,638,638,638,638,638,638,637,637,637,637,637,636,636,636,636,636,636,636,636,636,636,636,636,635,635,635,635,635,639,648,648,649,649,648,648,648,648];
+  function gengiva(x) {
+    const i = Math.min(GENGIVA.length - 1, Math.max(0, Math.round(x) - SOR_X0));
+    return GENGIVA[i];
+  }
+  function amostraSor(xf, yf, out) {
+    xf = Math.min(W - 1.001, Math.max(0, xf));
+    yf = Math.min(W - 1.001, Math.max(0, yf));
+    const x0 = Math.floor(xf), y0 = Math.floor(yf), fx = xf - x0, fy = yf - y0;
+    const i00 = (y0 * W + x0) * 4, i10 = i00 + 4, i01 = i00 + W * 4, i11 = i01 + 4;
+    for (let c = 0; c < 3; c++) {
+      const a = SOR[i00 + c] * (1 - fx) + SOR[i10 + c] * fx;
+      const b = SOR[i01 + c] * (1 - fx) + SOR[i11 + c] * fx;
+      out[c] = a * (1 - fy) + b * fy;
+    }
+  }
+  const ESC_D = 0.78;          // altura dos dentes de cima em relação ao sorriso
+  const ALT_BAIXO = 8.5;       // altura dos dentes de baixo
+
   function abrirBoca(o, canto, linhaCentro, linhaCanto, forca) {
     if (forca <= 0.002) return;
     if (o <= 0.004 && Math.abs(canto) < 0.05) return;
@@ -332,8 +360,9 @@ async function iniciar() {
     const id = rctx.getImageData(0, 0, BW, BH);
     const src = new Float32Array(id.data);
     const dst = id.data;
-    const U = 4.0 * o, L = 19.0 * o;       // lábio de cima sobe pouco, o de baixo desce mais
+    const U = 6.0 * o, L = 27.0 * o;       // lábio de cima sobe pouco, o de baixo desce mais
     const Tu = 17, Tl = 27;                // espessura dos lábios
+    const dente = [0, 0, 0], baixo = [0, 0, 0];
     for (let xi = 0; xi < BW; xi++) {
       const x = xi + BX0;
       const u = (x - BOCA.cx) / BOCA.hw;
@@ -344,7 +373,7 @@ async function iniciar() {
       const cs = canto * pc;               // + sobe os cantos (sorriso), - desce (triste)
       if (sobe + desce < 0.02 && Math.abs(cs) < 0.02) continue;
       const s = linhaLabios(x, linhaCentro, linhaCanto) - BY0;
-      const top = s - Tu - 34, bot = s + Tl + 40;
+      const top = s - Tu - 34, bot = s + Tl + 46;
       const A = s - Tu - sobe - cs, B = s - sobe - cs;
       const C = s + desce - cs, D = s + Tl + desce - cs;
       const yIni = Math.max(0, Math.floor(top) - 1), yFim = Math.min(BH - 1, Math.ceil(bot) + 1);
@@ -355,6 +384,12 @@ async function iniciar() {
         for (let c = 0; c < 4; c++) out[k + c] = src[i0 + c] * (1 - f) + src[i1 + c] * f;
       };
       const tmp = [0, 0, 0, 0];
+      const vao = C - B;
+      // quanto os dentes aparecem conforme a boca abre
+      const mostraBaixo = suaveB(15, 27, vao);
+      const mostraLingua = suaveB(13, 30, vao);
+      const gS = gengiva(x);
+      const ladoEscuro = 1 - 0.22 * suaveB(0.7, 1.0, au);
       for (let yi = yIni; yi <= yFim; yi++) {
         const y = yi;
         let sy = y;
@@ -363,14 +398,62 @@ async function iniciar() {
         else if (y > C && y <= D) sy = y - desce + cs;
         else if (y > D && y <= bot) sy = s + Tl + (y - D) * (bot - s - Tl) / Math.max(1e-3, bot - D);
         amostra(sy, tmp, 0);
-        const vao = C - B;
         if (vao > 0.02) {
           const cob = Math.min(1, Math.max(0, Math.min(y + 0.5 - B, C - (y - 0.5))));
           if (cob > 0) {
-            const t = Math.min(1, Math.max(0, (y - B) / vao));
-            const k = suaveB(0.5, 1.0, t) * 0.55;
-            let r = 32 * (1 - k) + 124 * k, g = 12 * (1 - k) + 56 * k, b = 16 * (1 - k) + 62 * k;
-            const sombra = 1 - 0.5 * (1 - suaveB(0, 0.3, t));
+            const dTopo = y - B;           // distância abaixo do lábio de cima
+            const dBase = C - y;           // distância acima do lábio de baixo
+            // fundo escuro, mais fundo no meio
+            let r = 30, g = 11, b = 15;
+            const prof = 1 - 0.35 * Math.sin(Math.PI * Math.min(1, Math.max(0, dTopo / vao)));
+            r *= prof; g *= prof; b *= prof;
+            // língua: aparece embaixo quando abre mais, presa ao maxilar
+            if (mostraLingua > 0) {
+              const meioL = C - 8.5 - 1.5 * (1 - perf);
+              const dy = (y - meioL) / 5.5;
+              const forma = Math.exp(-dy * dy) * Math.pow(Math.max(0, 1 - au * au * 1.15), 0.6);
+              const lt = forma * mostraLingua * 0.8;
+              if (lt > 0) {
+                const luz = 1 - 0.25 * Math.max(0, dy);
+                r = r * (1 - lt) + 162 * luz * lt;
+                g = g * (1 - lt) + 98 * luz * lt;
+                b = b * (1 - lt) + 100 * luz * lt;
+              }
+            }
+            // dentes de baixo: presos ao maxilar, logo acima do lábio de baixo
+            if (mostraBaixo > 0 && dBase < ALT_BAIXO + 1.5 && au < 0.86) {
+              const v = (ALT_BAIXO - dBase) / ALT_BAIXO;      // 0 no topo do dente, 1 na base
+              if (v > -0.15) {
+                amostraSor(x, gS + 2.5 + (1 - Math.min(1, Math.max(0, v))) * 21.0, baixo);
+                const borda = suaveB(-0.12, 0.06, v) * (1 - suaveB(0.86, 1.02, v));
+                const lb = borda * mostraBaixo * (1 - suaveB(0.7, 0.86, au));
+                if (lb > 0) {
+                  const sombraB = 0.92 - 0.08 * Math.max(0, v);
+                  r = r * (1 - lb) + baixo[0] * sombraB * lb;
+                  g = g * (1 - lb) + baixo[1] * sombraB * lb;
+                  b = b * (1 - lb) + baixo[2] * sombraB * lb;
+                }
+              }
+            }
+            // dentes de cima: logo abaixo do lábio de cima, acompanham o lábio
+            const dS = dTopo / ESC_D;                         // posição dentro do sorriso
+            if (dS < 30 && au < 1.02) {
+              amostraSor(x, gS + 1.0 + dS, dente);
+              const lum = (dente[0] + dente[1] + dente[2]) / 3;
+              let td = suaveB(70, 125, lum);
+              td *= 1 - suaveB(26, 30, dS);                    // nunca passa do fim dos dentes
+              td *= 1 - suaveB(0.9, 1.02, au);
+              td *= suaveB(-0.6, 0.9, dTopo);                  // encaixe suave sob o lábio
+              if (td > 0) {
+                const sombraC = 1.0 - 0.10 * (1 - suaveB(0, 2.5, dTopo));
+                const f = sombraC * ladoEscuro;
+                r = r * (1 - td) + dente[0] * f * td;
+                g = g * (1 - td) + dente[1] * f * td;
+                b = b * (1 - td) + dente[2] * f * td;
+              }
+            }
+            // sombra de contato junto aos lábios
+            const sombra = (1 - 0.18 * (1 - suaveB(0, 1.6, dTopo))) * (1 - 0.22 * (1 - suaveB(0, 1.8, dBase)));
             r *= sombra; g *= sombra; b *= sombra;
             tmp[0] = tmp[0] * (1 - cob) + r * cob;
             tmp[1] = tmp[1] * (1 - cob) + g * cob;
@@ -548,7 +631,7 @@ async function iniciar() {
     const linhaCanto = 652.0 + eB * 18.0 + eT * 20.0;
     const canto = atual.sorriso * 9.0 * fala;
     const limite = 1 - 0.55 * atual.expr.surpreso;   // surpresa já está de boca aberta
-    const abertura = Math.min(1, bocaAtual) * 0.92 * limite;
+    const abertura = Math.min(1, bocaAtual) * limite;
     abrirBoca(abertura, canto, linhaCentro, linhaCanto, 1 - atual.expr.surpreso);
     if (window.__aurora) window.__aurora.bocaAtual = bocaAtual;
 
