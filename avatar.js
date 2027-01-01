@@ -95,13 +95,28 @@ async function ativarMic() {
   }
 }
 btnMic.addEventListener('click', ativarMic);
+// volume do microfone com porta de ruído: em silêncio a boca fica fechada
+let micPiso = 0.012;     // ruído de fundo estimado
+let micAberto = false;   // porta com histerese
+function nivelDoRms(rms) {
+  // acompanha o ruído de fundo devagar (desce rápido, sobe bem devagar)
+  micPiso += (rms - micPiso) * (rms < micPiso ? 0.2 : 0.002);
+  micPiso = Math.min(micPiso, 0.05);
+  const abre = Math.max(0.03, micPiso * 2.4);
+  const fecha = abre * 0.7;
+  if (micAberto) { if (rms < fecha) micAberto = false; }
+  else if (rms > abre) micAberto = true;
+  if (!micAberto) return 0;
+  const alto = abre + 0.16;
+  const t = Math.min(1, Math.max(0, (rms - fecha) / (alto - fecha)));
+  return Math.pow(t, 0.8);
+}
 function lerMic() {
   if (!micAtivo || !analisador) return 0;
   analisador.getByteTimeDomainData(dadosMic);
   let soma = 0;
   for (let i = 0; i < dadosMic.length; i++) { const v = (dadosMic[i] - 128) / 128; soma += v * v; }
-  const rms = Math.sqrt(soma / dadosMic.length);
-  return Math.min(1, Math.max(0, (rms - 0.02) * 7));
+  return nivelDoRms(Math.sqrt(soma / dadosMic.length));
 }
 
 // ---------- imagens ----------
@@ -291,22 +306,83 @@ async function iniciar() {
   let ultimo = performance.now();
   const corAlvo = new THREE.Color();
 
-  function desenharBoca(quadro, alfa) {
-    if (alfa <= 0.002 || quadro <= 0.001) return;
-    const i = Math.min(3, Math.floor(quadro));
-    const f = quadro - i;
-    const a = BOCAS[i], b = BOCAS[i + 1];
-    cctx.clearRect(0, 0, W, W);
-    cctx.globalCompositeOperation = 'source-over';
-    cctx.globalAlpha = 1;
-    cctx.drawImage(a, 0, 0);
-    if (f > 0.001) { cctx.globalAlpha = f; cctx.drawImage(b, 0, 0); cctx.globalAlpha = 1; }
-    cctx.globalCompositeOperation = 'destination-in';
-    cctx.drawImage(mascaraBoca, 0, 0);
-    cctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = alfa;
-    ctx.drawImage(camada, 0, 0);
-    ctx.globalAlpha = 1;
+  // ---------- boca da fala ----------
+  // Em vez de misturar imagens (o que deixava os lábios duplicados/borrados),
+  // a boca é aberta deformando a própria imagem: o lábio de cima sobe um pouco,
+  // o de baixo (e o queixo) descem mais, e o vão é preenchido com o interior escuro.
+  const BOCA = { xl: 431, xr: 592, cx: 511.5, hw: 80.5 };
+  const BX0 = 372, BX1 = 652, BY0 = 580, BY1 = 772;
+  const BW = BX1 - BX0, BH = BY1 - BY0;
+  const regiao = document.createElement('canvas');
+  regiao.width = BW; regiao.height = BH;
+  const rctx = regiao.getContext('2d', { willReadFrequently: true });
+  function suaveB(e0, e1, x) { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
+
+  // linha onde os lábios se encontram, por coluna
+  function linhaLabios(x, centro, canto) {
+    const u = (x - BOCA.cx) / BOCA.hw;
+    return centro + (canto - centro) * u * u;
+  }
+
+  function abrirBoca(o, canto, linhaCentro, linhaCanto, forca) {
+    if (forca <= 0.002) return;
+    if (o <= 0.004 && Math.abs(canto) < 0.05) return;
+    rctx.clearRect(0, 0, BW, BH);
+    rctx.drawImage(tela, BX0, BY0, BW, BH, 0, 0, BW, BH);
+    const id = rctx.getImageData(0, 0, BW, BH);
+    const src = new Float32Array(id.data);
+    const dst = id.data;
+    const U = 4.0 * o, L = 19.0 * o;       // lábio de cima sobe pouco, o de baixo desce mais
+    const Tu = 17, Tl = 27;                // espessura dos lábios
+    for (let xi = 0; xi < BW; xi++) {
+      const x = xi + BX0;
+      const u = (x - BOCA.cx) / BOCA.hw;
+      const au = Math.abs(u);
+      const perf = Math.pow(Math.max(0, 1 - au * au), 0.55);
+      const pc = Math.pow(Math.min(au, 1.25), 1.6);
+      const sobe = U * perf, desce = L * perf;
+      const cs = canto * pc;               // + sobe os cantos (sorriso), - desce (triste)
+      if (sobe + desce < 0.02 && Math.abs(cs) < 0.02) continue;
+      const s = linhaLabios(x, linhaCentro, linhaCanto) - BY0;
+      const top = s - Tu - 34, bot = s + Tl + 40;
+      const A = s - Tu - sobe - cs, B = s - sobe - cs;
+      const C = s + desce - cs, D = s + Tl + desce - cs;
+      const yIni = Math.max(0, Math.floor(top) - 1), yFim = Math.min(BH - 1, Math.ceil(bot) + 1);
+      const amostra = (yf, out, k) => {
+        yf = Math.min(BH - 1.001, Math.max(0, yf));
+        const y0 = Math.floor(yf), f = yf - y0;
+        const i0 = (y0 * BW + xi) * 4, i1 = i0 + BW * 4;
+        for (let c = 0; c < 4; c++) out[k + c] = src[i0 + c] * (1 - f) + src[i1 + c] * f;
+      };
+      const tmp = [0, 0, 0, 0];
+      for (let yi = yIni; yi <= yFim; yi++) {
+        const y = yi;
+        let sy = y;
+        if (y >= top && y < A) sy = top + (y - top) * (s - Tu - top) / Math.max(1e-3, A - top);
+        else if (y >= A && y < B) sy = y + sobe + cs;
+        else if (y > C && y <= D) sy = y - desce + cs;
+        else if (y > D && y <= bot) sy = s + Tl + (y - D) * (bot - s - Tl) / Math.max(1e-3, bot - D);
+        amostra(sy, tmp, 0);
+        const vao = C - B;
+        if (vao > 0.02) {
+          const cob = Math.min(1, Math.max(0, Math.min(y + 0.5 - B, C - (y - 0.5))));
+          if (cob > 0) {
+            const t = Math.min(1, Math.max(0, (y - B) / vao));
+            const k = suaveB(0.5, 1.0, t) * 0.55;
+            let r = 32 * (1 - k) + 124 * k, g = 12 * (1 - k) + 56 * k, b = 16 * (1 - k) + 62 * k;
+            const sombra = 1 - 0.5 * (1 - suaveB(0, 0.3, t));
+            r *= sombra; g *= sombra; b *= sombra;
+            tmp[0] = tmp[0] * (1 - cob) + r * cob;
+            tmp[1] = tmp[1] * (1 - cob) + g * cob;
+            tmp[2] = tmp[2] * (1 - cob) + b * cob;
+          }
+        }
+        const kk = (yi * BW + xi) * 4;
+        for (let c = 0; c < 4; c++) dst[kk + c] = tmp[c] + (src[kk + c] - tmp[c]) * (1 - forca);
+      }
+    }
+    rctx.putImageData(id, 0, 0);
+    ctx.drawImage(regiao, BX0, BY0);
   }
 
   function desenharSorriso(q, alfa) {
@@ -441,14 +517,16 @@ async function iniciar() {
     const mic = lerMic();
     micNivel += (mic - micNivel) * (1 - Math.exp(-dt * 18));
     alvoBoca = Math.max(alvoBoca, micNivel);
-    if (performance.now() - estado.nivelEm < 400) alvoBoca = Math.max(alvoBoca, estado.nivel);
+    if (performance.now() - estado.nivelEm < 400 && estado.nivel > 0.03) alvoBoca = Math.max(alvoBoca, Math.min(1, estado.nivel));
     if (estado.falaTeste) {
       const s = Math.sin(tempo * 11.0) * 0.5 + 0.5;
       const s2 = Math.sin(tempo * 6.3 + 1.0) * 0.5 + 0.5;
       const pausa = Math.sin(tempo * 0.9) > -0.6 ? 1 : 0;
       alvoBoca = Math.max(alvoBoca, s * s2 * pausa * 0.95);
     }
-    bocaAtual += (alvoBoca - bocaAtual) * (1 - Math.exp(-dt * (alvoBoca > bocaAtual ? 22 : 12)));
+    // abre rápido, fecha um pouco mais devagar, sem tremer
+    bocaAtual += (alvoBoca - bocaAtual) * (1 - Math.exp(-dt * (alvoBoca > bocaAtual ? 16 : 9)));
+    if (bocaAtual < 0.004 && alvoBoca === 0) bocaAtual = 0;
     if (typeof window.__aurora.debug.boca === 'number') bocaAtual = window.__aurora.debug.boca;
 
     // ----- desenho -----
@@ -461,11 +539,18 @@ async function iniciar() {
     ctx.globalAlpha = 1;
 
     // sorriso do humor (some quando fala)
-    const fala = Math.min(1, bocaAtual * 1.6);
+    const fala = suaveB(0.0, 0.22, bocaAtual);
     const exprForte = Math.max(atual.expr.bravo, atual.expr.triste, atual.expr.surpreso);
     desenharSorriso(atual.sorriso * 2, (1 - fala) * (1 - exprForte * 0.85));
-    // boca da fala
-    desenharBoca(bocaAtual * 4, Math.min(1, bocaAtual * 4));
+    // boca da fala: linha dos lábios conforme o humor atual
+    const eB = atual.expr.bravo, eT = atual.expr.triste;
+    const linhaCentro = 667.5 + eB * 2.0 + eT * 1.0;
+    const linhaCanto = 652.0 + eB * 18.0 + eT * 20.0;
+    const canto = atual.sorriso * 9.0 * fala;
+    const limite = 1 - 0.55 * atual.expr.surpreso;   // surpresa já está de boca aberta
+    const abertura = Math.min(1, bocaAtual) * 0.92 * limite;
+    abrirBoca(abertura, canto, linhaCentro, linhaCanto, 1 - atual.expr.surpreso);
+    if (window.__aurora) window.__aurora.bocaAtual = bocaAtual;
 
     desenharBlush(atual.blush);
     const gx = (Math.sin(tempo * 0.43) * 2.2 + Math.sin(tempo * 0.97 + 1.3) * 1.2) + atual.olharX * 3.5;
